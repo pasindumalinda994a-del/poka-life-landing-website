@@ -13,8 +13,8 @@ const FRAMES_BASE_PATH = "/images/startexperienceframes/frame_";
 const FRAME_EXT = ".webp";
 const LOOP_FPS = 24;
 const PLAYOUT_FPS = 85; // used only for current → 192 segment
-const RAMP_192_DURATION_SEC = 0.09; // hold 191 + ease-in from 192 (no blend)
-const RAMP_384_DURATION_SEC = 0.09; // hold 383 + ease-in from 384 (no blend)
+const RAMP_192_DURATION_SEC = 0.03; // hold 191 + ease-in from 192 (no blend)
+const RAMP_384_DURATION_SEC = 0.03; // hold 383 + ease-in from 384 (no blend)
 
 function easeInOutCubic(t: number): number {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
