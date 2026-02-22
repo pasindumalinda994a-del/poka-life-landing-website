@@ -29,7 +29,7 @@ export default function LenisProvider({
 
     ScrollTrigger.scrollerProxy(document.body, {
       scrollTop(value) {
-        if (arguments.length) {
+        if (arguments.length && value !== undefined) {
           lenis.scrollTo(value, { immediate: true });
         }
         return lenis.scroll;

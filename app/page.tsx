@@ -1,8 +1,11 @@
 "use client";
 
-import { SECTION_LIST } from "@/config/sections.config";
-import ScrollLayout from "@/app/components/layout/ScrollLayout";
+import { StartExperience } from "@/app/sections";
 
 export default function Home() {
-  return <ScrollLayout sections={SECTION_LIST} />;
+  return (
+    <div className="bg-black text-white font-sans min-h-screen">
+      <StartExperience />
+    </div>
+  );
 }
