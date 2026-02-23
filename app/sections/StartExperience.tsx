@@ -13,8 +13,8 @@ const FRAMES_BASE_PATH = "/images/startexperienceframes/frame_";
 const FRAME_EXT = ".webp";
 const LOOP_FPS = 24;
 const PLAYOUT_FPS = 85; // used only for current → 192 segment
-const RAMP_192_DURATION_SEC = 0.03; // hold 191 + ease-in from 192 (no blend)
-const RAMP_384_DURATION_SEC = 0.03; // hold 383 + ease-in from 384 (no blend)
+const RAMP_192_DURATION_SEC = 0.03; // hold frame 192 + ease-in frame 193 (no blend)
+const RAMP_384_DURATION_SEC = 0.03; // hold frame 384 + ease-in frame 385 (no blend)
 
 function easeInOutCubic(t: number): number {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
@@ -232,9 +232,9 @@ export default function StartExperience({ onAnimationComplete }: StartExperience
     );
     const speedToIndex = SPEED_TO_FRAME - 1; // 191 — only speed current → 192
     const playoutEndIndex = PLAYOUT_END_FRAME - 1; // 575
-    const timeToReach191 = (speedToIndex - startFrame) / PLAYOUT_FPS;
-    const phaseADurationSec = timeToReach191 + RAMP_192_DURATION_SEC; // hold 191 for RAMP
-    const phaseBStartIndex = SPEED_TO_FRAME; // 192
+    const timeToReach192 = (speedToIndex - startFrame) / PLAYOUT_FPS; // index 191 = frame 192
+    const phaseADurationSec = timeToReach192 + RAMP_192_DURATION_SEC; // hold frame 192 for RAMP
+    const phaseBStartIndex = SPEED_TO_FRAME; // 192 = first frame of B (frame 193 = index 192 after ease-in start)
     const phaseBFrameCount = playoutEndIndex - phaseBStartIndex + 1;
     const phaseBDurationSec = phaseBFrameCount / LOOP_FPS;
 
@@ -246,7 +246,7 @@ export default function StartExperience({ onAnimationComplete }: StartExperience
 
     let rafId: number | null = null;
     const startTime = performance.now();
-    let phase: "A" | "B" | "B_hold383" | "B_ease384" | "C" = "A";
+    let phase: "A" | "B" | "B_hold384" | "B_ease385" | "C" = "A";
     let phaseBElapsedOffset = 0;
     let ramp384StartTime = 0;
     let ramp384EaseStartTime = 0;
@@ -262,8 +262,8 @@ export default function StartExperience({ onAnimationComplete }: StartExperience
         if (elapsedSec >= phaseADurationSec) {
           phase = "B";
           drawFrame(ctx, images, phaseBStartIndex);
-        } else if (elapsedSec >= timeToReach191) {
-          drawFrame(ctx, images, speedToIndex);
+        } else if (elapsedSec >= timeToReach192) {
+          drawFrame(ctx, images, speedToIndex); // hold frame 192 (index 191)
         } else {
           const elapsedFrames = elapsedSec * PLAYOUT_FPS;
           const frameIndex = Math.min(
@@ -272,15 +272,15 @@ export default function StartExperience({ onAnimationComplete }: StartExperience
           );
           drawFrame(ctx, images, frameIndex);
         }
-      } else if (phase === "B_hold383") {
+      } else if (phase === "B_hold384") {
         if ((now - ramp384StartTime) / 1000 >= RAMP_384_DURATION_SEC) {
-          phase = "B_ease384";
+          phase = "B_ease385";
           ramp384EaseStartTime = now;
-          drawFrame(ctx, images, 384);
+          drawFrame(ctx, images, 384); // frame 385 (index 384)
         } else {
-          drawFrame(ctx, images, 383);
+          drawFrame(ctx, images, 383); // hold frame 384 (index 383)
         }
-      } else if (phase === "B_ease384") {
+      } else if (phase === "B_ease385") {
         const easeElapsed = (now - ramp384EaseStartTime) / 1000;
         if (easeElapsed >= RAMP_384_DURATION_SEC) {
           phase = "B";
@@ -290,7 +290,7 @@ export default function StartExperience({ onAnimationComplete }: StartExperience
         } else {
           const t = Math.min(1, easeElapsed / RAMP_384_DURATION_SEC);
           const effectiveElapsed = easeInCubic(t) * RAMP_384_DURATION_SEC;
-          const frameIndex = 384 + Math.floor(effectiveElapsed * LOOP_FPS);
+          const frameIndex = 384 + Math.floor(effectiveElapsed * LOOP_FPS); // ease in from frame 385 (index 384)
           drawFrame(ctx, images, Math.min(frameIndex, playoutEndIndex));
         }
       } else if (phase === "B") {
@@ -307,11 +307,11 @@ export default function StartExperience({ onAnimationComplete }: StartExperience
           const idealFrame = phaseBStartIndex + effectiveElapsed * LOOP_FPS;
           const frameIndex = Math.floor(idealFrame);
           if (frameIndex === 384 && !ramp384Done) {
-            phase = "B_hold383";
+            phase = "B_hold384";
             ramp384StartTime = now;
             ramp384Done = true;
             phaseBElapsedOffset += RAMP_384_DURATION_SEC;
-            drawFrame(ctx, images, 383);
+            drawFrame(ctx, images, 383); // hold frame 384 (index 383)
           } else {
             drawFrame(ctx, images, Math.min(frameIndex, playoutEndIndex));
           }
