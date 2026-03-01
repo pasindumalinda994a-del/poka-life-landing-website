@@ -1,7 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { Canvas, useFrame } from "@react-three/fiber";
+import { Environment } from "@react-three/drei";
 import { Button } from "@/app/components/ui/Button";
+import { Model as BottleModel } from "@/app/components/model/Bottle";
+import { Container } from "@/app/components/layout/Container";
+import { Grid } from "@/app/components/layout/Grid";
 
 const IDLE_LOOP_END = 192; // idle loop: frames 1–192
 const TOTAL_FRAME_COUNT = 576;
@@ -15,6 +20,20 @@ const LOOP_FPS = 24;
 const PLAYOUT_FPS = 85; // used only for current → 192 segment
 const RAMP_192_DURATION_SEC = 0.03; // hold frame 192 + ease-in frame 193 (no blend)
 const RAMP_384_DURATION_SEC = 0.03; // hold frame 384 + ease-in frame 385 (no blend)
+const IDLE_AUDIO_FADE_DURATION_SEC = 1.5; // fade out when Start Experience is clicked
+
+const HEADING_FRAME_START = 1; // 1-based
+const HEADING_FRAME_END = 225; // 1-based; show heading for frame 1..225
+const BOTTLE_REVEAL_START_FRAME = 350;
+const BOTTLE_REVEAL_WINDOW_FRAMES = 20;
+const ROTATION_SENSITIVITY = 0.004; // radians per pixel of drag (slower, smoother)
+const ROTATION_X_MAX = Math.PI / 6; // max tilt for bottle X rotation (radians)
+
+function clamp01(value: number): number {
+  if (value < 0) return 0;
+  if (value > 1) return 1;
+  return value;
+}
 
 function easeInOutCubic(t: number): number {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
@@ -27,6 +46,50 @@ function easeInCubic(t: number): number {
 
 const getFramePath = (index: number) =>
   `${FRAMES_BASE_PATH}${index + 1}${FRAME_EXT}`;
+
+interface AnimatedBottleProps {
+  rotationY?: number;
+  freezeY?: boolean;
+}
+
+function AnimatedBottle({ rotationY = 0, freezeY = false }: AnimatedBottleProps) {
+  const groupRef = useRef<any>(null);
+  const baseX = -0.02;
+  const baseY = 0.25; // moved a bit higher on screen
+  const bobSpeed = 1.2;
+  const bobAmplitude = 0.08;
+  const smoothedYRef = useRef(rotationY);
+  const ROTATION_SMOOTHING = 6; // larger = smoother / more eased
+  const AUTO_ROTATION_SPEED = 0.3; // radians per second, clockwise
+  const autoYRef = useRef(0);
+
+  useFrame((state, delta) => {
+    const group = groupRef.current;
+    if (!group) return;
+
+    const t = state.clock.getElapsedTime();
+    const floatOffset = freezeY ? 0 : Math.sin(t * bobSpeed) * bobAmplitude;
+
+    // Continuous clockwise auto-rotation
+    autoYRef.current += AUTO_ROTATION_SPEED * delta;
+
+    // Smoothly interpolate toward combined Y rotation (drag + auto)
+    const lerpFactor = 1 - Math.exp(-ROTATION_SMOOTHING * delta);
+    const targetY = rotationY + autoYRef.current;
+    smoothedYRef.current += (targetY - smoothedYRef.current) * lerpFactor;
+
+    group.position.set(baseX, baseY + floatOffset, 0);
+    group.rotation.x = 0;
+    group.rotation.y = smoothedYRef.current;
+    group.rotation.z = 0;
+  });
+
+  return (
+    <group ref={groupRef}>
+      <BottleModel scale={[0.17, 0.17, 0.17]} />
+    </group>
+  );
+}
 
 function getDrawRect(img: HTMLImageElement) {
   const canvasWidth = window.innerWidth;
@@ -113,12 +176,97 @@ export interface StartExperienceProps {
 export default function StartExperience({ onAnimationComplete }: StartExperienceProps) {
   const [isLoading, setIsLoading] = useState(true);
   const [animationStarted, setAnimationStarted] = useState(false);
+  const [bottleOpacity, setBottleOpacity] = useState(0);
+  const [bottleRotationY, setBottleRotationY] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+  const isDraggingRef = useRef(false);
+  const lastPointerXRef = useRef(0);
+  const lastPointerYRef = useRef(0);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const imagesRef = useRef<HTMLImageElement[]>([]);
   const currentLoopFrameRef = useRef(0);
   const playoutStartFrameRef = useRef(0);
+  const currentFrameGlobalRef = useRef(0);
+  const bottleOpacityRef = useRef(0);
   const onAnimationCompleteRef = useRef(onAnimationComplete);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const audioBufferRef = useRef<AudioBuffer | null>(null);
+  const audioGainNodeRef = useRef<GainNode | null>(null);
+  const audioSourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
+  const [isMuted, setIsMuted] = useState(false);
+  const isMutedRef = useRef(false);
+  const [showHeadingRealGold, setShowHeadingRealGold] = useState(true); // frame 1 = index 0, in range
+  const lastShowHeadingRef = useRef(true);
   onAnimationCompleteRef.current = onAnimationComplete;
+
+  const updateHeadingVisibility = (frameIndex: number) => {
+    const frame1Based = frameIndex + 1;
+    const inRange =
+      frame1Based >= HEADING_FRAME_START && frame1Based <= HEADING_FRAME_END;
+    if (inRange !== lastShowHeadingRef.current) {
+      lastShowHeadingRef.current = inRange;
+      setShowHeadingRealGold(inRange);
+    }
+  };
+
+  const marqueeRevealStyle: CSSProperties = {
+    opacity: bottleOpacity,
+    transform: `translateY(${(1 - bottleOpacity) * -200}px)`,
+    transition: "transform 0.15s linear, opacity 0.15s linear",
+  };
+
+  const updateBottleOpacityFromFrame = (frameIndex: number) => {
+    currentFrameGlobalRef.current = frameIndex;
+    updateHeadingVisibility(frameIndex);
+
+    if (frameIndex + 1 < BOTTLE_REVEAL_START_FRAME) {
+      if (bottleOpacityRef.current !== 0) {
+        bottleOpacityRef.current = 0;
+        setBottleOpacity(0);
+      }
+      return;
+    }
+
+    const startIndex = BOTTLE_REVEAL_START_FRAME - 1; // zero-based
+    const progress =
+      (frameIndex - startIndex) / BOTTLE_REVEAL_WINDOW_FRAMES;
+    const nextOpacity = clamp01(progress);
+
+    if (Math.abs(nextOpacity - bottleOpacityRef.current) > 0.01) {
+      bottleOpacityRef.current = nextOpacity;
+      setBottleOpacity(nextOpacity);
+    }
+  };
+
+  useEffect(() => {
+    isMutedRef.current = isMuted;
+  }, [isMuted]);
+
+  const startGaplessLoop = () => {
+    const ctx = audioContextRef.current;
+    const buffer = audioBufferRef.current;
+    const gainNode = audioGainNodeRef.current;
+    if (!ctx || !buffer || !gainNode || isMutedRef.current) return;
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+    source.connect(gainNode);
+    source.start(0);
+    audioSourceNodeRef.current = source;
+    if (ctx.state === "suspended") ctx.resume();
+  };
+
+  const handleSoundToggle = () => {
+    isMutedRef.current = !isMutedRef.current;
+    if (isMutedRef.current) {
+      audioSourceNodeRef.current?.stop();
+      audioSourceNodeRef.current = null;
+      setIsMuted(true);
+    } else {
+      startGaplessLoop();
+      setIsMuted(false);
+    }
+  };
 
   const handleStartExperience = () => {
     playoutStartFrameRef.current = Math.min(
@@ -187,9 +335,16 @@ export default function StartExperience({ onAnimationComplete }: StartExperience
     const images = imagesRef.current;
     if (!images.length) return;
 
+    const audioContext = new AudioContext();
+    audioContextRef.current = audioContext;
+    const gainNode = audioContext.createGain();
+    gainNode.gain.value = 1;
+    gainNode.connect(audioContext.destination);
+    audioGainNodeRef.current = gainNode;
+
+    let rafId: number | null = null;
     const videoFrames = { frame: 0 };
     let currentFrame = 0;
-    let rafId: number | null = null;
     let lastTime = performance.now();
 
     const render = () => drawFrame(ctx, images, videoFrames.frame);
@@ -199,20 +354,59 @@ export default function StartExperience({ onAnimationComplete }: StartExperience
       const deltaSec = (now - lastTime) / 1000;
       lastTime = now;
       currentFrame += deltaSec * LOOP_FPS;
-      if (currentFrame >= IDLE_LOOP_END) currentFrame -= IDLE_LOOP_END;
+      if (currentFrame >= IDLE_LOOP_END) {
+        currentFrame -= IDLE_LOOP_END;
+      }
       videoFrames.frame = Math.min(
         Math.floor(currentFrame),
         IDLE_LOOP_END - 1
       );
       currentLoopFrameRef.current = videoFrames.frame;
+      currentFrameGlobalRef.current = videoFrames.frame;
+      updateHeadingVisibility(videoFrames.frame);
       render();
       rafId = requestAnimationFrame(tick);
     };
 
     rafId = requestAnimationFrame(tick);
 
+    void (async () => {
+      try {
+        const res = await fetch("/sounds/startexperienceloop.wav");
+        const arrayBuffer = await res.arrayBuffer();
+        const buffer = await audioContext.decodeAudioData(arrayBuffer);
+        audioBufferRef.current = buffer;
+        startGaplessLoop();
+      } catch {
+        // ignore decode/network errors
+      }
+    })();
+
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
+      const source = audioSourceNodeRef.current;
+      const ctx = audioContextRef.current;
+      const gain = audioGainNodeRef.current;
+      if (source && ctx && gain) {
+        const now = ctx.currentTime;
+        gain.gain.setValueAtTime(gain.gain.value, now);
+        gain.gain.linearRampToValueAtTime(0, now + IDLE_AUDIO_FADE_DURATION_SEC);
+        const fadeMs = IDLE_AUDIO_FADE_DURATION_SEC * 1000;
+        setTimeout(() => {
+          source.stop();
+          audioSourceNodeRef.current = null;
+          ctx.close();
+          audioContextRef.current = null;
+          audioBufferRef.current = null;
+          audioGainNodeRef.current = null;
+        }, fadeMs);
+      } else {
+        audioSourceNodeRef.current = null;
+        audioContextRef.current?.close();
+        audioContextRef.current = null;
+        audioBufferRef.current = null;
+        audioGainNodeRef.current = null;
+      }
     };
   }, [animationStarted, isLoading]);
 
@@ -253,6 +447,7 @@ export default function StartExperience({ onAnimationComplete }: StartExperience
     let ramp384Done = false;
 
     drawFrame(ctx, images, startFrame);
+    updateBottleOpacityFromFrame(startFrame);
 
     const tick = () => {
       const now = performance.now();
@@ -262,8 +457,10 @@ export default function StartExperience({ onAnimationComplete }: StartExperience
         if (elapsedSec >= phaseADurationSec) {
           phase = "B";
           drawFrame(ctx, images, phaseBStartIndex);
+          updateBottleOpacityFromFrame(phaseBStartIndex);
         } else if (elapsedSec >= timeToReach192) {
           drawFrame(ctx, images, speedToIndex); // hold frame 192 (index 191)
+          updateBottleOpacityFromFrame(speedToIndex);
         } else {
           const elapsedFrames = elapsedSec * PLAYOUT_FPS;
           const frameIndex = Math.min(
@@ -271,14 +468,17 @@ export default function StartExperience({ onAnimationComplete }: StartExperience
             speedToIndex
           );
           drawFrame(ctx, images, frameIndex);
+          updateBottleOpacityFromFrame(frameIndex);
         }
       } else if (phase === "B_hold384") {
         if ((now - ramp384StartTime) / 1000 >= RAMP_384_DURATION_SEC) {
           phase = "B_ease385";
           ramp384EaseStartTime = now;
           drawFrame(ctx, images, 384); // frame 385 (index 384)
+          updateBottleOpacityFromFrame(384);
         } else {
           drawFrame(ctx, images, 383); // hold frame 384 (index 383)
+          updateBottleOpacityFromFrame(383);
         }
       } else if (phase === "B_ease385") {
         const easeElapsed = (now - ramp384EaseStartTime) / 1000;
@@ -286,18 +486,23 @@ export default function StartExperience({ onAnimationComplete }: StartExperience
           phase = "B";
           phaseBElapsedOffset += RAMP_384_DURATION_SEC;
           const frameIndex = 384 + Math.floor(RAMP_384_DURATION_SEC * LOOP_FPS);
-          drawFrame(ctx, images, Math.min(frameIndex, playoutEndIndex));
+          const clampedIndex = Math.min(frameIndex, playoutEndIndex);
+          drawFrame(ctx, images, clampedIndex);
+          updateBottleOpacityFromFrame(clampedIndex);
         } else {
           const t = Math.min(1, easeElapsed / RAMP_384_DURATION_SEC);
           const effectiveElapsed = easeInCubic(t) * RAMP_384_DURATION_SEC;
           const frameIndex = 384 + Math.floor(effectiveElapsed * LOOP_FPS); // ease in from frame 385 (index 384)
-          drawFrame(ctx, images, Math.min(frameIndex, playoutEndIndex));
+          const clampedIndex = Math.min(frameIndex, playoutEndIndex);
+          drawFrame(ctx, images, clampedIndex);
+          updateBottleOpacityFromFrame(clampedIndex);
         }
       } else if (phase === "B") {
         const phaseBElapsed = elapsedSec - phaseBStartSec - phaseBElapsedOffset;
         if (phaseBElapsed >= phaseBDurationSec) {
           phase = "C";
           drawFrame(ctx, images, playoutEndIndex);
+          updateBottleOpacityFromFrame(playoutEndIndex);
           onAnimationCompleteRef.current?.();
         } else {
           const effectiveElapsed =
@@ -312,8 +517,11 @@ export default function StartExperience({ onAnimationComplete }: StartExperience
             ramp384Done = true;
             phaseBElapsedOffset += RAMP_384_DURATION_SEC;
             drawFrame(ctx, images, 383); // hold frame 384 (index 383)
+            updateBottleOpacityFromFrame(383);
           } else {
-            drawFrame(ctx, images, Math.min(frameIndex, playoutEndIndex));
+            const clampedIndex = Math.min(frameIndex, playoutEndIndex);
+            drawFrame(ctx, images, clampedIndex);
+            updateBottleOpacityFromFrame(clampedIndex);
           }
         }
       } else {
@@ -321,7 +529,9 @@ export default function StartExperience({ onAnimationComplete }: StartExperience
           elapsedSec - phaseBStartSec - phaseBElapsedOffset - phaseBDurationSec;
         const loopFrames = (phaseCElapsed * LOOP_FPS) % secondLoopFrameCount;
         const frameIndex = secondLoopStartIndex + Math.floor(loopFrames);
-        drawFrame(ctx, images, Math.min(frameIndex, secondLoopEndIndex));
+        const clampedIndex = Math.min(frameIndex, secondLoopEndIndex);
+        drawFrame(ctx, images, clampedIndex);
+        updateBottleOpacityFromFrame(clampedIndex);
       }
 
       rafId = requestAnimationFrame(tick);
@@ -342,13 +552,145 @@ export default function StartExperience({ onAnimationComplete }: StartExperience
         aria-hidden
       />
 
-      <div className="absolute bottom-0 left-0 right-0 flex justify-center pb-12 z-20 pointer-events-none">
-        <div className="pointer-events-auto">
-          <Button
-            onClick={handleStartExperience}
-            disabled={animationStarted || isLoading}
-          />
+      {!isLoading && showHeadingRealGold && (
+        <div
+          className="absolute inset-0 z-10 flex items-start justify-center pt-52 pointer-events-none px-4"
+          style={{ fontFamily: "var(--font-satoshi)" }}
+        >
+          <h2 className="text-center text-white text-[76px] uppercase font-bold tracking-tight">
+            Real Gold Grows on Trees.
+          </h2>
         </div>
+      )}
+
+      {!isLoading && animationStarted && (
+        <div
+          className="absolute inset-0 z-10 pointer-events-none"
+          style={{
+            opacity: bottleOpacity,
+            transition: "opacity 0.1s linear",
+          }}
+        >
+          <div className="relative w-full h-full">
+            <Container className="h-full">
+              <Grid variant="responsive" className="h-full items-center">
+                <div
+                  className="col-span-4 xl:col-span-8 relative -z-10 overflow-hidden pointer-events-none select-none"
+                  style={marqueeRevealStyle}
+                />
+              </Grid>
+            </Container>
+            <div
+              className="absolute inset-0 pointer-events-auto"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                isDraggingRef.current = true;
+                setIsDragging(true);
+                lastPointerXRef.current = e.clientX;
+                lastPointerYRef.current = e.clientY;
+                (e.target as HTMLElement).setPointerCapture(e.pointerId);
+              }}
+              onPointerMove={(e) => {
+                if (!isDraggingRef.current) return;
+                const dx = e.clientX - lastPointerXRef.current;
+                lastPointerXRef.current = e.clientX;
+                lastPointerYRef.current = e.clientY;
+
+                setBottleRotationY(
+                  (prev) => prev + dx * ROTATION_SENSITIVITY
+                );
+              }}
+              onPointerUp={(e) => {
+                (e.target as HTMLElement).releasePointerCapture(e.pointerId);
+                isDraggingRef.current = false;
+                setIsDragging(false);
+              }}
+              onPointerCancel={(e) => {
+                (e.target as HTMLElement).releasePointerCapture(e.pointerId);
+                isDraggingRef.current = false;
+                setIsDragging(false);
+              }}
+            >
+              <Canvas
+                className="w-full h-full"
+                camera={{ position: [0, 0, 5], fov: 35 }}
+              >
+                <ambientLight intensity={0.7} />
+                <directionalLight
+                  position={[5, 10, 5]}
+                  intensity={1.4}
+                  castShadow
+                />
+                <Environment preset="city" />
+                <AnimatedBottle
+                  rotationY={bottleRotationY}
+                  freezeY={isDragging}
+                />
+              </Canvas>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!isLoading && !animationStarted && (
+        <div className="absolute top-4 left-0 right-0 z-20 pointer-events-none">
+          <Container>
+            <div className="flex justify-end pointer-events-auto">
+              <button
+                type="button"
+                onClick={handleSoundToggle}
+                className="p-2 rounded-full text-neutral-700 hover:bg-neutral-200/80 focus:outline-none focus:ring-2 focus:ring-neutral-400 transition-colors"
+                aria-label={isMuted ? "Unmute sound" : "Mute sound"}
+              >
+                {isMuted ? (
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    width="24"
+                    height="24"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden
+                  >
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                    <line x1="23" y1="9" x2="17" y2="15" />
+                    <line x1="17" y1="9" x2="23" y2="15" />
+                  </svg>
+                ) : (
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    width="24"
+                    height="24"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden
+                  >
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                    <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07" />
+                  </svg>
+                )}
+              </button>
+            </div>
+          </Container>
+        </div>
+      )}
+
+      <div className="absolute bottom-0 left-25 right-0 pb-50 z-20 pointer-events-none">
+        <Container>
+          <div className="flex w-full justify-center items-center pointer-events-auto">
+            <Button
+              onClick={handleStartExperience}
+              disabled={animationStarted || isLoading}
+            />
+          </div>
+        </Container>
       </div>
 
       {isLoading && (
