@@ -6,7 +6,6 @@ import { Environment } from "@react-three/drei";
 import { Button } from "@/app/components/ui/Button";
 import { Model as BottleModel } from "@/app/components/model/Bottle";
 import { Container } from "@/app/components/layout/Container";
-import { Grid } from "@/app/components/layout/Grid";
 
 const IDLE_LOOP_END = 192; // idle loop: frames 1–192
 const TOTAL_FRAME_COUNT = 576;
@@ -573,12 +572,12 @@ export default function StartExperience({ onAnimationComplete }: StartExperience
         >
           <div className="relative w-full h-full">
             <Container className="h-full">
-              <Grid variant="responsive" className="h-full items-center">
+              <div className="h-full flex items-center">
                 <div
-                  className="col-span-4 xl:col-span-8 relative -z-10 overflow-hidden pointer-events-none select-none"
+                  className="w-full relative -z-10 overflow-hidden pointer-events-none select-none"
                   style={marqueeRevealStyle}
                 />
-              </Grid>
+              </div>
             </Container>
             <div
               className="absolute inset-0 pointer-events-auto"

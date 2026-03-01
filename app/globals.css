@@ -50,32 +50,4 @@ body.custom-cursor-active {
       padding-right: 1.25rem; /* 20px - desktop/laptop margin */
     }
   }
-
-  .layout-grid-4 {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    column-gap: 1rem; /* 16px gutter */
-    row-gap: 1.5rem; /* 24px vertical rhythm */
-  }
-
-  .layout-grid-8 {
-    display: grid;
-    grid-template-columns: repeat(8, minmax(0, 1fr));
-    column-gap: 1.25rem; /* 20px gutter */
-    row-gap: 1.5rem; /* 24px vertical rhythm */
-  }
-
-  .layout-grid-responsive {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    column-gap: 1rem; /* 16px gutter */
-    row-gap: 1.5rem; /* 24px vertical rhythm */
-  }
-
-  @media (min-width: 1280px) {
-    .layout-grid-responsive {
-      grid-template-columns: repeat(8, minmax(0, 1fr));
-      column-gap: 1.25rem; /* 20px gutter */
-    }
-  }
 }
